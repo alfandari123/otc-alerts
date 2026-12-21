@@ -10,7 +10,7 @@ import re
 import sys
 import time
 
-from . import ai, atm_trader, config, deal, demotion, dilution, group, inbox, market, radar, rules, schwab, state, telegram, trader, xchan, xfeed
+from . import ai, atm_trader, config, deal, demotion, dilution, group, inbox, journal, market, radar, rules, schwab, state, telegram, trader, xchan, xfeed
 from .net import short_err
 from .sources import finra, otcm, prnews, sec
 from .util import esc, et_now, fmt_price, il_time, log
@@ -38,6 +38,7 @@ HELP = """🤖 <b>בוט התראות OTC</b>
 /schwab – מצב החיבור ל-Schwab + כפתור התחברות
 /stop – הסוכן מפסיק לקנות (ממשיך לנהל מה שבידיו) · /go – חוזר לקנות
 /group – טבלת האמינות של קבוצת Elevate Trading · <code>/group off</code> / <code>on</code> – השתקה / החזרה
+/journal – יומן התראות: מה קרה למחיר אחרי כל התראה (שעה / יום / 5 ימים)
 /help – העזרה הזו
 אפשר גם בעברית: <code>הוסף ABCD</code> · <code>הסר ABCD</code> · <code>רשימה</code> · <code>תיק</code> · <code>עסקאות</code> · <code>מסך</code> · <code>שוואב</code> · <code>עצור</code> · <code>המשך</code> · <code>קבוצה</code>
 
@@ -118,6 +119,8 @@ def status_text(st):
         lines.append(f"ריצה אחרונה: {il_time(st['last_run'])} (שעון ישראל)")
     lines.append(f"מניות ברשימה: {len(st['watch'])}")
     lines.append(f"התראות היום: {st['sent']['n']}")
+    if st.get("journal"):
+        lines.append(f"ביומן התראות: {len(st['journal'])} (פירוט: /journal)")
     if config.GEMINI_API_KEY:
         model = f" · {st['ai']['model']}" if st["ai"].get("model") else ""
         lines.append(f"שימוש ב-AI היום: {st['ai']['n']}/{config.AI_DAILY_LIMIT}{model}")
@@ -168,6 +171,8 @@ def command(st, text):
         return "▶️ הסוכן חזר לקנות."
     if cmd in ("/group", "group", "קבוצה"):
         return group.command(st, args)
+    if cmd in ("/journal", "journal", "יומן"):
+        return journal.summary_text(st)
     if cmd in ("/dashboard", "/screen", "dashboard", "מסך"):
         return DASH_TEXT, telegram.web_app_button("📈 מסך מסחר", state.dash_url())
     if cmd in ("/test", "test", "בדיקה"):
@@ -331,6 +336,19 @@ def _demo(st, syms):
     return demotion.lines(demotion.info(syms[0], st, et_now().date())) if syms else []
 
 
+def _journal_meta(it, syms, score, price):
+    """Remember what the alerts journal needs if this alert is actually sent."""
+    sym = syms[0] if syms else ""
+    vol_x = None
+    if sym:
+        try:
+            vol_x = market.volume_ratio(sym, et_now().date())
+        except Exception:
+            vol_x = None
+    it["_meta"] = {"sym": sym, "src": it["src"], "score": score, "price": price,
+                   "vol_x": vol_x, "title": it.get("title", ""), "id": it["id"]}
+
+
 def evaluate(run, it):
     """Returns the alert text, or None when the item is not worth an alert."""
     st = run.st
@@ -355,6 +373,8 @@ def evaluate(run, it):
             return None
     price = market.price(syms[:2]) if syms else None
     band = market.band(price)
+    if not hit and band == "below":
+        return None          # under MIN_PRICE: outside the band on every path (watchlist still alerts)
     if not hit and band == "above" and rule["ps"] < 3:
         return None
 
@@ -365,6 +385,7 @@ def evaluate(run, it):
             if rule["pol"] > 0 and rule["ps"] >= 3 and syms:
                 agent = (trader.on_news(st, syms[0], rules.fallback_score(rule), rule["label"], it, price)
                          if band == "in" else trader.skip_text(band))
+            _journal_meta(it, syms, rules.fallback_score(rule), price)
             return action_message(it, rule, syms, price, bool(hit), _dil(st, syms), agent, _demo(st, syms))
         return None
 
@@ -386,6 +407,8 @@ def evaluate(run, it):
                 syms = [res["ticker"]]
                 price = market.price(syms)
                 band = market.band(price)
+                if not hit and band == "below":
+                    return None
         elif ai.all_quota_dead():
             st["ai"]["dead_day"] = st["ai"]["day"]
 
@@ -407,6 +430,7 @@ def evaluate(run, it):
             agent = trader.on_news(st, syms[0], score, res["category_he"] or rule["label"], it, price)
         else:
             agent = trader.skip_text(band, ai=bool(res))
+    _journal_meta(it, syms, score, price)
     return alert_message(it, rule, res, syms, price, bool(hit), sentiment, score, _dil(st, syms), agent,
                          _demo(st, syms))
 
@@ -523,10 +547,28 @@ def process(run, items):
         except Defer:
             continue
         except Exception as e:
-            log(f"item skipped after error: {short_err(e)}")
-            text = None
+            # A failed evaluation must not lose the item: leave it unseen so
+            # the next run retries, but give up after a few attempts so one
+            # poison item cannot loop forever.
+            retry = st.setdefault("retry", {})
+            attempts = retry.get(it["id"], 0) + 1
+            if attempts < config.ITEM_MAX_ATTEMPTS:
+                retry[it["id"]] = attempts
+                log(f"item evaluation failed (attempt {attempts}), will retry: {short_err(e)}")
+                continue
+            retry.pop(it["id"], None)
+            log(f"item dropped after {attempts} failed evaluations: {short_err(e)}")
+            _mark_seen(st, it)
+            continue
+        st.get("retry", {}).pop(it["id"], None)
         if text and not run.notify(text):
             break  # Telegram is down: keep the rest for the next run
+        if text:
+            meta = it.get("_meta") or {}
+            journal.record(st, meta.get("sym", ""), meta.get("src", it["src"]),
+                           score=meta.get("score"), price=meta.get("price"),
+                           vol_ratio=meta.get("vol_x"), title=meta.get("title", ""),
+                           item_id=it["id"], kind="news")
         _mark_seen(st, it)
     st["warm"] = sorted(set(st["warm"]) | sources)
 
@@ -565,6 +607,9 @@ def volume_check(run, force=False):
                 + f'<a href="https://www.otcmarkets.com/stock/{sym}/overview">OTC Markets</a>')
         if run.notify(text):
             st["vol"][sym] = str(today)
+            journal.record(st, sym, "VOLUME", price=sp["price"], vol_ratio=sp["ratio"],
+                           title="ווליום חריג (רשימה אישית)", kind="volume",
+                           item_id=f"vol:{sym}:{today}")
 
 
 def market_volume_check(run, force=False):
@@ -610,6 +655,10 @@ def market_volume_check(run, force=False):
         lines.append(f'<a href="https://www.otcmarkets.com/stock/{sym}/overview">OTC Markets</a>')
         if run.notify("\n".join(lines)):
             st["vol"]["m:" + sym] = str(today)
+            journal.record(st, sym, "VOLUME_MARKET", price=r["price"],
+                           vol_ratio=None if ratio == float("inf") else ratio,
+                           title="ווליום חריג בשוק", kind="volume",
+                           item_id=f"mvol:{sym}:{today}")
 
 
 # ---------- Dilution (watchlist) ----------
@@ -723,6 +772,10 @@ def cycle(st, args):
         menu_button(st)
         items = collect(run)
         process(run, items)
+        try:
+            journal.update(st, lambda sym: market.price([sym]))
+        except Exception as e:
+            log(f"journal update failed: {short_err(e)}")
         volume_check(run, force=args.force_vol)
         market_volume_check(run, force=args.force_vol)
         dilution_check(run, force=args.force_vol)
