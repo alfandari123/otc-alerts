@@ -39,6 +39,8 @@ def fresh():
         "secid": {},            # ticker -> OTC Markets security id
         "dilw_last": 0,
         "health": {},           # source -> {"ok": ts, "err": str, "warned": bool}
+        "journal": [],          # sent alerts + price 1h/1d/5d later (bot/journal.py)
+        "retry": {},            # item id -> failed evaluate() attempts (not marked seen yet)
         "runs": 0,
         "last_run": 0,
         "sent": {"day": "", "n": 0},
@@ -75,6 +77,9 @@ def save(st):
 def prune(st):
     cutoff = time.time() - config.SEEN_TTL_DAYS * 86400
     st["seen"] = {k: v for k, v in st["seen"].items() if v >= cutoff}
+    retry = st.get("retry") or {}
+    if len(retry) > 500:      # items that vanished from the feeds before giving up
+        st["retry"] = dict(list(retry.items())[-500:])
 
 
 # ---------- trading screen data (dashboard) ----------

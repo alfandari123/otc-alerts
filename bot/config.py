@@ -179,6 +179,7 @@ X_FOLLOW_GAP_SEC = 1200       # at least 20-40 min between two follows
 # --- Housekeeping ---
 WATCHLIST_MAX = 150
 SEEN_TTL_DAYS = 10
+ITEM_MAX_ATTEMPTS = 5     # a news item whose evaluation keeps failing is retried this many runs, then dropped
 SOURCE_DOWN_WARN_HOURS = 3
 
 # --- Secrets (GitHub Actions secrets; never commit them) ---

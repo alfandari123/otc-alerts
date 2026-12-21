@@ -60,6 +60,8 @@ def price(syms):
 def band(p):
     if not p or p <= 0:
         return "unknown"
+    if p < config.MIN_PRICE:
+        return "below"
     return "above" if p > config.MAX_PRICE else "in"
 
 
@@ -75,6 +77,23 @@ def avg_volume(sym, today, cache):
     avg = sum(hist) / len(hist) if hist else None
     cache[sym] = [str(today), avg]
     return avg
+
+
+def volume_ratio(sym, today):
+    """Today's volume vs. the 20-day average (no thresholds), or None.
+
+    Used by the alerts journal to remember how unusual the volume was when
+    the alert was sent. Note today's volume is partial until the close, so
+    the ratio grows during the session (see volume_spike)."""
+    c = chart(sym)
+    if not c or not c["ts"] or len(c["ts"]) != len(c["vol"]):
+        return None
+    if datetime.fromtimestamp(c["ts"][-1], ET).date() != today:
+        return None
+    vols = [v or 0 for v in c["vol"]]
+    hist = vols[:-1][-20:]
+    avg = sum(hist) / len(hist) if hist else 0
+    return vols[-1] / avg if avg > 0 else None
 
 
 def low20(sym, before_ts):
