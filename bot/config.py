@@ -208,6 +208,11 @@ TRADE_LIVE_SELL_RETRY_MIN = 2      # an unfilled sell is re-priced at the new bi
 
 DASH_PAGE = "https://alfandari123.github.io/otc-alerts/"   # the trading screen (GitHub Pages, docs/)
 
+# Public key (X25519, base64 raw) for the encrypted journal export that syncs
+# to the tracker app (bot/journal_export.py). Public by design: the matching
+# private key lives only on the sync machine, never in this repo or secrets.
+JOURNAL_EXPORT_PUBLIC_KEY = "fRGNGweHbdRCMTeaWMdHWzQhLbnHzTTRpxdeGDCnYlM="
+
 SEC_UA = f"OTC-Alerts-Bot {SEC_CONTACT}"
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/126.0 Safari/537.36")
