@@ -10,7 +10,7 @@ import re
 import sys
 import time
 
-from . import ai, atm_trader, config, deal, demotion, dilution, group, inbox, journal, market, radar, rules, schwab, state, telegram, trader, xchan, xfeed
+from . import ai, atm_trader, config, deal, demotion, dilution, group, inbox, journal, journal_export, market, radar, rules, schwab, state, telegram, trader, xchan, xfeed
 from .net import short_err
 from .sources import finra, otcm, prnews, sec
 from .util import esc, et_now, fmt_price, il_time, log
@@ -825,6 +825,10 @@ def cycle(st, args):
             state.save_dash(trader.dashboard(st))
         except Exception as e:
             log(f"dashboard save failed: {short_err(e)}")
+        try:
+            journal_export.write_encrypted_export(st)   # encrypted; syncs to the tracker app
+        except Exception as e:
+            log(f"journal export failed: {short_err(e)}")
     log(f"done: {len(items)} items, {run.sent} alerts, {ai.calls} AI calls, {time.time() - run.start:.0f}s")
 
 

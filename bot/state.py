@@ -12,7 +12,7 @@ import time
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import config
+from . import config, journal_export
 
 PATH_ENC = "state.bin"
 PATH_PLAIN = "state.local.json"
@@ -52,7 +52,8 @@ def load():
     if config.STATE_KEY:
         if os.path.exists(PATH_ENC):
             with open(PATH_ENC, "rb") as f:
-                data = Fernet(config.STATE_KEY.encode()).decrypt(f.read())
+                token, _env = journal_export.split_state_bytes(f.read())
+                data = Fernet(config.STATE_KEY.encode()).decrypt(token)
             st = json.loads(data)
     elif os.path.exists(PATH_PLAIN):
         with open(PATH_PLAIN, encoding="utf-8") as f:
@@ -67,6 +68,12 @@ def save(st):
     data = json.dumps(st, ensure_ascii=False, separators=(",", ":")).encode()
     if config.STATE_KEY:
         path, data = PATH_ENC, Fernet(config.STATE_KEY.encode()).encrypt(data)
+        try:
+            # Encrypted journal export rides along inside state.bin (saved to
+            # the state branch by the existing workflow) for the tracker app.
+            data = journal_export.append_to_state_bytes(data, st)
+        except Exception:
+            pass    # export must never break saving the state itself
     else:
         path = PATH_PLAIN
     with open(path + ".tmp", "wb") as f:
