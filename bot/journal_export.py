@@ -9,6 +9,12 @@ never in GitHub secrets).
 Scheme (hybrid, standard primitives from `cryptography`, already a
 dependency): ephemeral X25519 keypair -> HKDF-SHA256 -> AES-256-GCM.
 Envelope: {"v":1,"alg":"X25519-HKDF-SHA256-AESGCM","epk":b64,"nonce":b64,"ct":b64}
+
+Transport: the envelope JSON is appended to state.bin after SEPARATOR.
+The existing workflow already saves state.bin to the `state` branch every
+run, so no workflow change is needed (the GitHub App cannot edit workflows).
+The sync script fetches state.bin, extracts the envelope and decrypts it
+with the private key. The Fernet state token itself is untouched.
 """
 import base64
 import json
@@ -23,6 +29,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from . import config, journal
 
 PATH = "journal_export.enc.json"
+SEPARATOR = b"\n--journal-export-v1--\n"   # never occurs inside a Fernet token
 ALG = "X25519-HKDF-SHA256-AESGCM"
 _INFO = b"otc-alerts journal export v1"
 
@@ -57,6 +64,25 @@ def write_encrypted_export(st, path=PATH):
         f.write(data)
     os.replace(path + ".tmp", path)
     return path
+
+
+def append_to_state_bytes(state_bytes, st):
+    """state.bin bytes + separator + encrypted envelope. Raises on failure;
+    state.save() catches it so export can never break saving the state."""
+    env = json.dumps(encrypt_export(st), separators=(",", ":")).encode()
+    return state_bytes + SEPARATOR + env
+
+
+def split_state_bytes(data):
+    """(fernet_token_bytes, envelope_dict|None) from a state.bin payload.
+    Old state files without the separator return (data, None)."""
+    head, sep, tail = data.partition(SEPARATOR)
+    if not sep:
+        return data, None
+    try:
+        return head, json.loads(tail)
+    except Exception:
+        return head, None
 
 
 def decrypt_export(envelope, private_pem):

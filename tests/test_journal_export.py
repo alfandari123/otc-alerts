@@ -75,6 +75,50 @@ class TestJournalExport(unittest.TestCase):
         finally:
             journal_export.config.JOURNAL_EXPORT_PUBLIC_KEY = orig
 
+    def test_state_bytes_container_round_trip(self):
+        pem, pub = make_keypair()
+        orig = journal_export.config.JOURNAL_EXPORT_PUBLIC_KEY
+        journal_export.config.JOURNAL_EXPORT_PUBLIC_KEY = pub
+        try:
+            token = b"gAAAAABfake-fernet-token_123="
+            blob = journal_export.append_to_state_bytes(token, sample_state())
+            self.assertNotIn(b"ZZTEST", blob)
+            head, env = journal_export.split_state_bytes(blob)
+            self.assertEqual(head, token)
+            out = journal_export.decrypt_export(env, pem)
+            self.assertEqual(out["alerts"][0]["ticker"], "ZZTEST")
+            # old state files without the separator still parse
+            head2, env2 = journal_export.split_state_bytes(token)
+            self.assertEqual((head2, env2), (token, None))
+        finally:
+            journal_export.config.JOURNAL_EXPORT_PUBLIC_KEY = orig
+
+    def test_state_save_load_with_export(self):
+        from cryptography.fernet import Fernet
+        from bot import config, state
+        pem, pub = make_keypair()
+        old_key, old_pub = config.STATE_KEY, config.JOURNAL_EXPORT_PUBLIC_KEY
+        config.STATE_KEY = Fernet.generate_key().decode()
+        config.JOURNAL_EXPORT_PUBLIC_KEY = pub
+        cwd = os.getcwd()
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                os.chdir(d)
+                st = state.fresh()
+                st["journal"] = sample_state()["journal"]
+                state.save(st)
+                with open("state.bin", "rb") as f:
+                    blob = f.read()
+                self.assertNotIn(b"ZZTEST", blob)
+                loaded = state.load()
+                self.assertEqual(loaded["journal"][0]["sym"], "ZZTEST")
+                _head, env = journal_export.split_state_bytes(blob)
+                out = journal_export.decrypt_export(env, pem)
+                self.assertEqual(out["alerts"][0]["ticker"], "ZZTEST")
+        finally:
+            os.chdir(cwd)
+            config.STATE_KEY, config.JOURNAL_EXPORT_PUBLIC_KEY = old_key, old_pub
+
     def test_bad_public_key_raises_for_caller_to_catch(self):
         # main() wraps write_encrypted_export in try/except, so a broken key
         # must raise here rather than write a corrupt/plain file.
